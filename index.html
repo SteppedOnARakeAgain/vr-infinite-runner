@@ -729,26 +729,42 @@ canvas.addEventListener('pointermove', e => {
 });
 canvas.addEventListener('pointerdown', e => { mouse = at(e); sw = [e.clientX, e.clientY]; flatInput(0); if (click()) sw = null; });
 canvas.addEventListener('pointerup', () => { sw = null; });
-document.addEventListener('visibilitychange', () => { if (document.hidden) { pause(true); if (A.ctx) A.ctx.suspend(); } else if (A.ctx) A.ctx.resume(); });
+document.addEventListener('visibilitychange', () => { if (xr) return; if (document.hidden) { pause(true); if (A.ctx) A.ctx.suspend(); } else if (A.ctx) A.ctx.resume(); });
 
 /* ---------- VR ---------- */
 function buzz(v, ms, src) { if (!xr) return; for (const s of xr.session.inputSources) if (!src || s === src) try { const h = s.gamepad && s.gamepad.hapticActuators && s.gamepad.hapticActuators[0]; if (h) h.pulse(v, ms); } catch (e) { } }
+const VERSION = 3;
+const within = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what + ' did not answer')), ms))]);
+// Leave VR and say why. A session that is open but never drawn to is just a black screen, so never leave one behind.
+function failVR(session, why) {
+  if (session.failed) return; session.failed = why;
+  session.end().catch(() => { }); showVR('VR stopped: ' + why + '.');
+}
+const showVR = text => { msg.textContent = text + ' (Version ' + VERSION + ')'; };
 async function enterVR() {
-  audioOn(); vrBtn.disabled = true;
+  audioOn(); vrBtn.disabled = true; let session = null, stage = 'asking for VR';
   try {
-    const session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking'] });
-    await gl.makeXRCompatible();
-    const layer = new XRWebGLLayer(session, gl, { antialias: true, alpha: false }); if ('fixedFoveation' in layer) layer.fixedFoveation = .6;
+    session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking'] });
+    session.addEventListener('end', () => {
+      if (!session.failed) showVR(xr && xr.session === session ? `Last VR session: ${xr.drawn} frames, ${xr.info || 'nothing drawn'}.` : 'VR closed while ' + stage + '.');
+      xr = null; HANDS.length = RAYS.length = 0; P.lane = 1; vrBtn.disabled = false; toMenu(); last = performance.now(); if (looping) requestAnimationFrame(flatFrame);
+    });
+    stage = 'preparing graphics'; await within(gl.makeXRCompatible(), 4000, 'The graphics system');
+    stage = 'creating the VR picture'; const layer = new XRWebGLLayer(session, gl, { antialias: true }); try { layer.fixedFoveation = .6; } catch (e) { }
     session.updateRenderState({ baseLayer: layer, depthNear: .05, depthFar: 250 });
-    let fast = false; try { if (session.supportedFrameRates && [...session.supportedFrameRates].includes(90)) { await session.updateTargetFrameRate(90); fast = true; } } catch (e) { }
-    const base = await session.requestReferenceSpace('local-floor');
-    xr = { session, base, ref: base, layer, fast, align: 'full', prev: new Map() };
+    stage = 'finding the floor'; const base = await within(session.requestReferenceSpace('local-floor'), 4000, 'Floor tracking');
+    xr = { session, base, ref: base, layer, align: 'full', prev: new Map(), called: 0, posed: 0, drawn: 0, errs: 0, info: '' };
     base.addEventListener('reset', () => { if (xr) xr.align = 'full'; });
     session.addEventListener('select', e => { if (!click(e.inputSource) && stickMode()) hop(); });
     session.addEventListener('visibilitychange', () => { if (session.visibilityState !== 'visible') pause(true); });
-    session.addEventListener('end', () => { xr = null; HANDS.length = RAYS.length = 0; P.lane = 1; vrBtn.disabled = false; toMenu(); last = performance.now(); requestAnimationFrame(flatFrame); });
     toMenu(); last = 0; session.requestAnimationFrame(xrFrame);
-  } catch (e) { vrBtn.disabled = false; msg.textContent = 'VR did not start: ' + (e.message || e.name) + '.'; }
+    // The Quest 2 browser already runs at 90 Hz. Never wait on updateTargetFrameRate before the first frame: it may not answer until frames flow.
+    let seen = 0, all = 0; const dog = setInterval(() => {
+      if (!xr || xr.session !== session || xr.drawn > 5) return clearInterval(dog);
+      all++; if (session.visibilityState === 'visible') seen++;
+      if (seen >= 6 || all >= 20) { clearInterval(dog); failVR(session, !xr.called ? 'the headset never asked for a frame' : !xr.posed ? 'no head position from the headset, tracking may be lost' : 'nothing could be drawn'); }
+    }, 1000);
+  } catch (e) { const why = stage + ' failed, ' + (e.message || e.name); if (session) failVR(session, why); else showVR('VR did not start: ' + why + '.'); vrBtn.disabled = false; }
 }
 function pads(src) {
   const g = src.gamepad; if (!g || src.hand) return; const o = xr.prev.get(src) || {}, x = g.axes[2] || 0, y = g.axes[3] || 0, b = i => !!(g.buttons[i] && g.buttons[i].pressed);
@@ -756,17 +772,20 @@ function pads(src) {
   if (n.x && n.x !== o.x) shift(n.x); if (stickMode() && n.y && n.y !== o.y) n.y < 0 ? hop() : dip(); if (n.a && !o.a && stickMode()) hop(); if (n.p && !o.p) pause(!G.paused); xr.prev.set(src, n);
 }
 function xrFrame(t, frame) {
-  const s = frame.session; if (!xr) return; s.requestAnimationFrame(xrFrame);
+  const s = frame.session; if (!xr || s !== xr.session) return; s.requestAnimationFrame(xrFrame); xr.called++;
+  try { vrFrame(t, frame, s); xr.errs = 0; } catch (e) { if (++xr.errs > 4) failVR(s, 'error while drawing, ' + e.message); }
+}
+function vrFrame(t, frame, s) {
   const dt = min(.05, last ? (t - last) / 1000 : .011); last = t;
   // if 90 Hz is too much for the headset, settle for a steady 72
-  if (!xr.slow && xr.fast) { xr.n = (xr.n || 0) + 1; if (dt > .0155) xr.miss = (xr.miss || 0) + 1; if (xr.n >= 270) { if (xr.miss > 40) { xr.slow = true; s.updateTargetFrameRate(72).catch(() => { }); } xr.n = xr.miss = 0; } }
+  if (!xr.slow && xr.drawn > 200 && s.updateTargetFrameRate && s.supportedFrameRates && [...s.supportedFrameRates].includes(72)) { xr.n = (xr.n || 0) + 1; if (dt > .0155) xr.miss = (xr.miss || 0) + 1; if (xr.n >= 270) { if (xr.miss > 40) { xr.slow = true; s.updateTargetFrameRate(72).catch(() => { }); } xr.n = xr.miss = 0; } }
   if (xr.align) { // put the track under your feet, pointing the way you face
     const p = frame.getViewerPose(xr.align === 'full' ? xr.base : xr.ref); if (p) {
       const a = p.transform.position, o = p.transform.orientation, f = qv([o.x, o.y, o.z, o.w], 0, 0, -1), yaw = xr.align === 'full' ? atan2(-f[0], -f[2]) : 0;
       xr.ref = (xr.align === 'full' ? xr.base : xr.ref).getOffsetReferenceSpace(new XRRigidTransform({ x: a.x, y: 0, z: a.z }, { x: 0, y: sin(yaw / 2), z: 0, w: cos(yaw / 2) })); if (xr.align === 'full') G.menuY = a.y; xr.align = null;
     }
   }
-  const pose = frame.getViewerPose(xr.ref); if (!pose) return;
+  const pose = frame.getViewerPose(xr.ref); if (!pose) return; xr.posed++;
   const h = pose.transform.position; P.hx = h.x; P.hy = h.y; P.hz = h.z;
   for (const src of s.inputSources) pads(src);
   step(dt);
@@ -784,15 +803,16 @@ function xrFrame(t, frame) {
     const V = new Float32Array(v.transform.inverse.matrix); for (let i = 0; i < 3; i++) V[12 + i] -= V[i] * ox + V[4 + i] * oy;
     const e = v.transform.position; drawView(v.projectionMatrix, V, [e.x + ox, e.y + oy, e.z]);
   }
+  if (++xr.drawn === 1) xr.info = `${pose.views.length} eyes at ${L.framebufferWidth}×${L.framebufferHeight}, graphics ${gl.getError() || 'OK'}`;
 }
 const FLAT_HELP = 'Here: swipe or use the arrow keys. Up jumps, down ducks.';
 (async () => {
   let ok = false, why = 'Open this page in your headset’s browser to play in VR.';
   try { if (navigator.xr) ok = await navigator.xr.isSessionSupported('immersive-vr'); else if (!isSecureContext) why = 'VR needs an https address.'; } catch (e) { why = 'VR is blocked inside this frame. Host the file on its own https page to play in the headset.'; }
-  vrBtn.hidden = !ok; msg.textContent = ok ? 'Clear a space about 2 by 2 metres first.' : why + ' ' + FLAT_HELP;
+  vrBtn.hidden = !ok; if (ok) showVR('Clear a space about 2 by 2 metres first.'); else msg.textContent = why + ' ' + FLAT_HELP;
 })();
 vrBtn.addEventListener('click', enterVR);
-canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); location.reload(); });
+canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); if (xr) failVR(xr.session, 'the graphics system restarted'); else location.reload(); });
 
 toMenu(); requestAnimationFrame(flatFrame);
 // handy in the console: DDB.G is the live game state, DDB.TUNE the numbers above
