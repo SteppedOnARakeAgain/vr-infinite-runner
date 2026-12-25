@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Duck Duck Boing</title>
-<meta name="claude:search" content="A bright candy-coloured endless runner for VR headsets, played standing up: step between three lanes, duck under beams and jump over rollers for real while a floating track rushes at you. Collect coins and grab stars with your hands. Also plays on a phone or computer with swipes or arrow keys. WebXR game, lane runner, dodge game, Quest browser game.">
+<meta name="claude:search" content="A bright candy-coloured endless runner for VR headsets, played standing up: step between three lanes, duck under beams, jump over rollers and punch colour-coded targets for real while a floating track rushes at you. Play well and angry geese attack and the path starts to collapse. Also plays on a phone or computer with swipes or arrow keys. WebXR game, lane runner, dodge game, Quest browser game.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{color-scheme:light;--ink:#3a1466;--pink:#ff3d8b}
@@ -48,7 +48,14 @@ const TUNE = {
   jumpGain: 1.6,           // extra height added to a real jump (0 = none)
   graceBefore: .15, graceAfter: .07, // timing forgiveness in seconds
   hearts: 3,
-  gateEvery: 250,          // metres between arches (new colours, one heart back)
+  heartEvery: 0,           // 0 = lives never come back. 1 = one back at every arch, 2 = every second arch...
+  gateEvery: 250,          // metres between arches (new colours)
+  punchSpeed: 1.5,         // m/s your fist must move for a punch to count. Raise it for a harder workout
+  powSpeed: 3.2,           // a punch this fast is a POW and scores double
+  streakStep: 8, multMax: 5, // clean rows per multiplier step, and the top multiplier
+  // Pairs below are [when it starts, after three clean minutes at the top multiplier].
+  goose: { every: [16, 9], flock: [3, 6], apart: [.8, .5], fly: 2.1 }, // seconds between flocks, geese per flock, seconds between geese, flight time
+  quake: { after: 60, chance: [.25, .4], warnBody: [1.2, .85], warnKeys: [.8, .55] }, // clean seconds at top multiplier before the path breaks, odds per row, seconds of warning
   bend: .0013,             // how fast the world drops over the horizon
 };
 
@@ -305,7 +312,7 @@ function tone(f, dur, o = {}) {
 }
 function hiss(dur, freq, vol, o = {}) {
   if (!A.ctx) return; const c = A.ctx, t = o.at || c.currentTime, s = c.createBufferSource(), g = c.createGain(), b = c.createBiquadFilter();
-  s.buffer = A.noise; b.type = o.type || 'bandpass'; b.frequency.setValueAtTime(freq, t); if (o.to) b.frequency.exponentialRampToValueAtTime(o.to, t + dur);
+  s.buffer = A.noise; s.loop = dur > .35; b.type = o.type || 'bandpass'; b.frequency.setValueAtTime(freq, t); if (o.to) b.frequency.exponentialRampToValueAtTime(o.to, t + dur);
   g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0008, t + dur); s.connect(b).connect(g); let e = g;
   if (o.pan && c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = clamp(o.pan, -1, 1); e = e.connect(p); }
   e.connect(o.bus || A.fx); s.start(t, 0, dur + .02);
@@ -320,6 +327,11 @@ const SFX = {
   pass: x => hiss(.24, 500, .3, { to: 1900, pan: x }),
   hit: () => { tone(260, .32, { type: 'triangle', to: 55, vol: .7 }); hiss(.2, 700, .45, { to: 200 }); [0, 1].forEach(i => SFX.quack(.13 + i * .17)); },
   quack: (w = 0) => tone(430, .15, { type: 'sawtooth', to: 290, vol: .7, lp: 1150, bp: 1, wait: w, wob: 34 }),
+  honk: (x = 0, w = 0) => { tone(300, .13, { type: 'sawtooth', to: 350, vol: .8, lp: 900, bp: 1, wait: w, pan: x }); tone(350, .22, { type: 'sawtooth', to: 240, vol: .9, lp: 800, bp: 1, wait: w + .13, pan: x, wob: 28 }); },
+  swing: () => hiss(.12, 700, .14, { to: 1800 }),
+  punch: (pow, x) => { tone(pow ? 240 : 200, .2, { type: 'sine', to: 46, vol: .9, pan: x }); hiss(.09, 1500, .5, { to: 400, pan: x }); tone(note(pow ? 7 : 4), .1, { vol: .16, wait: .03 }); if (pow) tone(note(9), .16, { vol: .16, wait: .09 }); },
+  rumble: (x = 0) => { hiss(1.1, 190, 1, { type: 'lowpass', to: 70, pan: x }); tone(58, .9, { type: 'sawtooth', to: 34, vol: .5, lp: 220, pan: x }); [0, .11, .2, .33].forEach(w => tone(rr(120, 190), .06, { type: 'square', to: 70, vol: .16, wait: w, pan: x })); },
+  crash: x => { hiss(.5, 420, .7, { to: 90, pan: x }); tone(120, .4, { type: 'triangle', to: 36, vol: .6, pan: x }); },
   beep: hi => tone(hi ? 1046 : 523, hi ? .35 : .14, { vol: .2 }),
   click: () => { tone(660, .05, { vol: .18 }); tone(990, .08, { vol: .16, wait: .045 }); },
   gate: () => [0, 1, 2, 3, 4, 5, 7].forEach((d, i) => tone(note(d), .22, { type: 'triangle', vol: .32, wait: i * .06 })),
@@ -357,14 +369,14 @@ const THEMES = [
   { top: '#3420a8', hor: '#b7a4ff', bot: '#46c6ff', lanes: ['#ff64dc', '#5cf2b6', '#ffe45c'], rail: '#ffb02e' }
 ].map(t => ({ top: hex(t.top), hor: hex(t.hor), bot: hex(t.bot), lanes: t.lanes.map(hex), rail: hex(t.rail) }));
 const cur = JSON.parse(JSON.stringify(THEMES[0]));
-const K = { p: hex('#7b3ff2'), p2: hex('#b48bff'), pw: hex('#f1e8ff'), d: hex('#ff2f5f'), j: hex('#ff7a00'), jy: hex('#fff0a8'), gold: hex('#ffc21a'), gold2: hex('#fff2a0'), org: hex('#ff8a1f'), yel: hex('#ffd93b'), blk: hex('#2b1140'), grass: hex('#7be05a'), mint: hex('#8df0cf'), blue: hex('#4aa8ff'), pink: hex('#ff70b5'), red: hex('#ff4f64'), cream: hex('#fff6e4'), brown: hex('#c98b5b'), grey: hex('#c9b8e0') };
+const K = { p: hex('#7b3ff2'), p2: hex('#b48bff'), pw: hex('#f1e8ff'), d: hex('#ff2b3d'), j: hex('#ff7a00'), jy: hex('#fff0a8'), gold: hex('#ffc21a'), gold2: hex('#fff2a0'), org: hex('#ff8a1f'), yel: hex('#ffd93b'), blk: hex('#2b1140'), grass: hex('#7be05a'), mint: hex('#8df0cf'), blue: hex('#4aa8ff'), pink: hex('#ff70b5'), L: hex('#1f7dff'), R: hex('#ff2f9e'), hot: hex('#ff3b30'), red: hex('#ff4f64'), cream: hex('#fff6e4'), brown: hex('#c98b5b'), grey: hex('#c9b8e0') };
 const CANDY = [K.pink, K.yel, K.blue, K.mint, K.red, K.p2, K.org];
 
 const G = {
   mode: 'menu', t: 0, tm: 0, dist: 0, v: 0, score: 0, coins: 0, hearts: 3, streak: 0, mult: 1, combo: 0, comboT: 0, theme: 0, inv: 0, slow: 0, flash: [1, 1, 1, 0], squish: 0,
-  rows: [], coinsL: [], scene: [], gates: [], parts: [], pops: [], n: 0, lastS: 0, lastLane: 1, lastAct: '', nextScene: 0, nextGate: 0, menuY: 1.5, hints: {}, newBest: false, paused: false, duckY: 9, duckV: 0, bendX: 0
+  rows: [], coinsL: [], scene: [], gates: [], parts: [], pops: [], n: 0, lastS: 0, lastLane: 1, lastAct: '', nextScene: 0, nextGate: 0, menuY: 1.5, hints: {}, newBest: false, paused: false, duckY: 9, duckV: 0, bendX: 0, maxT: 0, gooseAt: 0, flocks: [], geese: [], fly: [], punches: 0, jumps: 0, ducks: 0, topPunch: 0
 };
-const P = { stand: 1.62, hx: 0, hy: 1.62, hz: 0, lane: 1, stickX: 0, hop: 0, hopT: -1, dk: 0, dkT: 0, gain: 0, air: false, low: false, px: 0, rise: 0, samples: [] };
+const P = { stand: 1.62, hx: 0, hy: 1.62, hz: 0, lane: 1, stickX: 0, hop: 0, hopT: -1, dk: 0, dkT: 0, gain: 0, air: false, low: false, px: 0, rise: 0, samples: [], fist: { L: 0, R: 0 } };
 const HANDS = [];           // { x,y,z, q, src }
 const RAYS = [];            // { o:[3], d:[3], src, hot }
 let xr = null;              // { session, base, ref, layer }
@@ -375,19 +387,27 @@ const laneX = i => (i - 1) * laneW();
 const tall = () => P.stand / 1.62;
 const speedAt = s => (TUNE.speedStart + (TUNE.speedMax - TUNE.speedStart) * (1 - exp(-max(0, s) / TUNE.speedRamp))) * SPD[SET.speed][0];
 
+const PAD = 1.3; // length of one track pad
 /* ---------- level generator ----------
-   Each row has three cells: . free, P pillar (step), D beam (duck), J roller (jump).
+   Each row has three cells: . free, P pillar (step), D beam (duck), J roller (jump), X bopper (punch).
    A row always leaves one lane that needs a single move, and the gap grows when that move is far or awkward. */
 const BOOK = [
   [0, 3, 'P..'], [0, 3, '..P'], [0, 3, '.P.'], [4, 4, 'PP.'], [4, 4, '.PP'], [4, 3, 'P.P'], [8, 5, 'DDD'], [11, 5, 'JJJ'],
   [15, 2, 'DPD'], [15, 2, 'PDP'], [15, 2, 'JPJ'], [15, 2, 'PJP'], [18, 2, 'DDP'], [18, 2, 'PDD'], [18, 2, 'JJP'], [18, 2, 'PJJ'], [24, 2, 'JJD'], [24, 2, 'DJJ'],
+  [14, 7, 'XXX'], [15, 4, 'PXP'], [16, 3, 'PXX'], [16, 3, 'XXP'], [17, 3, 'XPX'], [22, 2, 'DXD'], [22, 2, 'JXJ'], [26, 2, 'XDP'], [26, 2, 'PJX'],
   [20, 3, 'slide'], [26, 4, 'swing']
 ];
 function genRow() {
   const n = G.n++, keys = stickMode(), [g0, g1, ramp, rest] = TUNE.density[SET.density][keys ? 'keys' : 'body'], base = mix(g0, g1, 1 - (1 - clamp(n / ramp, 0, 1)) ** 1.6) * SPD[SET.speed][1];
   if (n > 0 && n % rest === rest - 1) return breather();
+  if (G.mult >= TUNE.multMax) { // the reward for playing well is trouble
+    const heat = clamp(G.maxT / 180, 0, 1);
+    if (G.t > G.gooseAt) return flock(heat);
+    if (G.maxT > TUNE.quake.after && !G.lastQuake && rnd() < mix(...TUNE.quake.chance, heat)) return quake(heat, keys);
+  }
+  G.lastQuake = false;
   let pat;
-  if (n === 7) pat = 'DDD'; else if (n === 10) pat = 'JJJ'; else {
+  if (n === 7) pat = 'DDD'; else if (n === 10) pat = 'JJJ'; else if (n === 13) pat = 'XXX'; else {
     const o = BOOK.filter(b => b[0] <= n && b[2] !== G.lastPat); let w = o.reduce((a, b) => a + b[1], 0) * rnd(); for (const b of o) if ((w -= b[1]) <= 0) { pat = b[2]; break; } pat = pat || o[0][2];
   }
   G.lastPat = pat;
@@ -397,6 +417,7 @@ function genRow() {
   else if (pat === 'swing') { const sd = pick([-1, 1]); cells = sd < 0 ? 'P..' : '..P'; row.P.push({ t: 'P', x: sd * w, half: .36, swing: sd }); }
   else for (let i = 0; i < 3; i++) {
     const c = pat[i]; if (c === '.') continue;
+    if (c === 'X') { row.P.push({ t: 'X', a: i, b: i, x: laneX(i), half: w / 2, T: boppers(n, w) }); continue; }
     const l = row.P[row.P.length - 1];
     if (c !== 'P' && l && l.t === c && l.b === i - 1) { l.b = i; l.x = (laneX(l.a) + laneX(i)) / 2; l.half += w / 2; } else row.P.push({ t: c, a: i, b: i, x: laneX(i), half: w / 2 });
   }
@@ -407,23 +428,38 @@ function genRow() {
   const two = act && G.lastAct, swap = two && act !== G.lastAct;
   let gap = keys ? base + hop * .1 + (swap ? .08 : 0) : base + hop * .28 + (swap ? .4 : 0) + (act && hop ? .15 : 0);
   // never ask for more than hands or legs can do
-  gap = max(gap, keys ? hop * .17 + (act === 'J' && two ? .6 : .36) : hop * w / 1.5 + (two ? .95 : .4));
+  gap = max(gap, keys ? hop * .17 + (act === 'J' && two ? .6 : .36) : hop * w / 1.5 + (two ? act === 'X' || G.lastAct === 'X' ? .75 : .95 : .4));
   if (n < 1) gap = 0;
   const s0 = G.lastS; row.s = n < 1 ? s0 : s0 + speedAt(s0) * gap; row.lane = lane; row.act = act; row.cells = cells;
-  if (n === 0) row.hint = 'STEP ASIDE'; if (n === 7) row.hint = 'DUCK!'; if (n === 10) row.hint = 'JUMP!';
+  if (n === 0) row.hint = 'STEP ASIDE'; if (n === 7) row.hint = 'DUCK!'; if (n === 10) row.hint = 'JUMP!'; if (n === 13) row.hint = 'PUNCH!';
   G.rows.push(row);
   if (n > 0 && rnd() < .8) trail(s0, row.s, G.lastLane, lane, act);
   if (n > 5 && rnd() < .22) star((s0 + row.s) / 2, pick([-1, 1]));
   G.lastS = row.s; G.lastLane = lane; G.lastAct = act;
 }
 function trail(s0, s1, a, b, act) {
-  const k = tall(), n = 4 + floor(rnd() * 3), st = min(.95, (s1 - s0) * .75 / n), end = s1 + (act ? st * 1.5 : -st);
+  const k = tall(), n = 4 + floor(rnd() * 3), st = min(.95, (s1 - s0) * .75 / n), end = s1 + (act === 'J' || act === 'D' ? st * 1.5 : -st);
   for (let i = 0; i < n; i++) {
     const s = end - (n - 1 - i) * st, u = smooth(s0 + (s1 - s0) * .15, s0 + (s1 - s0) * .7, s), q = 1 - clamp(abs(s - s1) / (st * 2.2), 0, 1);
     G.coinsL.push({ s, x: mix(laneX(a), laneX(b), u), y: (1.12 + (act === 'J' ? .38 * q : act === 'D' ? -.36 * q : 0)) * k, i });
   }
 }
 function star(s, sd) { G.coinsL.push({ s, x: laneX(G.lastLane) + sd * .5, y: rr(1.25, 1.95) * tall(), star: 1 }); }
+// Boppers: blue is for the left fist, pink for the right. Later ones come in pairs, at odd heights and crossed over.
+function boppers(n, w) {
+  const k = tall(), y = () => (n > 24 ? rr(.92, 1.46) : 1.22) * k, two = n > 18 && rnd() < .5, cross = n > 40 && rnd() < .3 ? -1 : 1, R = min(.2, w * .31), one = pick(['L', 'R']);
+  const T = (h, dx, y, R) => ({ h, dx: dx * (h === 'L' ? -1 : 1) * cross, y, R, ph: rnd() * TAU });
+  return two ? [T('L', w * .25, y(), R * .78), T('R', w * .25, y(), R * .78)] : [T(one, w * .1, y(), R)];
+}
+function flock(heat) {
+  const g = TUNE.goose, v = speedAt(G.lastS), n = Math.round(mix(...g.flock, heat)), apart = mix(...g.apart, heat), first = G.lastS + v * 1.3;
+  G.flocks.push({ s: first - v * g.fly, n, apart, heat }); G.lastS = first + v * ((n - 1) * apart + .5); G.lastAct = ''; G.gooseAt = G.t + mix(...g.every, heat);
+}
+function quake(heat, keys) {
+  const v = speedAt(G.lastS), gap = rnd() < .35, i0 = Math.ceil((G.lastS + v * (keys ? .7 : 1.15)) / PAD), len = gap ? 1 : 3 + floor(rnd() * 3), i1 = i0 + len - 1;
+  G.rows.push({ quake: 1, gap, i0, i1, s: (i0 - .5) * PAD, s1: (i1 + .5) * PAD, warn: mix(...(keys ? TUNE.quake.warnKeys : TUNE.quake.warnBody), heat) + (gap ? .12 : 0), heat, lanes: [0, 0, 0], on: 0, heal: 0, bad: 0, P: [], lane: G.lastLane, act: gap ? 'J' : '' });
+  G.lastS = (i1 + .5) * PAD + v * (keys ? .2 : .5); G.lastLane = 1; G.lastAct = gap ? 'J' : ''; G.lastQuake = true;
+}
 function breather() {
   const s0 = G.lastS + speedAt(G.lastS) * 1.6, n = 16, ph = rnd() * TAU; let s = s0;
   for (let i = 0; i < n; i++) { s = s0 + i * .95; G.coinsL.push({ s, x: sin(ph + i * .42) * laneW(), y: 1.12 * tall(), i }); }
@@ -473,7 +509,28 @@ const pick2 = k => k < .7 ? K.yel : k < .85 ? K.pink : K.blue;
 
 /* ---------- drawing obstacles ---------- */
 const pieceX = (p, r) => { const d = r.s - G.dist; if (p.slide) return mix(p.from, p.x, smooth(24, 11, d)); if (p.swing) return p.x * 1.12 * cos(d / max(speedAt(G.dist), 2) * TAU / 2.3); return p.x; };
+function bopper(x, z, g, col) {
+  const t = G.t, y = g.hit ? .3 : g.y + sin(t * 5 + g.ph) * .012, n = 6; if (g.hit) x += 0;
+  box(x, .06, z, .13, .06, .13, .055, WHITE); box(x, .1 + (y - .1) / 2, z, .034, (y - .1) / 2, .034, .03, K.cream); for (let i = 0; i < n; i++) puck(x + (g.hit ? 0 : sin(t * 5 + g.ph) * .012 * i / n), .13 + (y - g.R * .7 - .13) * (i + .5) / n, z, .066, .024, .022, i % 2 ? WHITE : col);
+  shade(x, z, .22, .22, .4); if (g.hit) return;
+  const X = x + sin(t * 5 + g.ph) * .015; puck(X, y, z, g.R, .08, .075, col, 0, WHITE, 0, qx(PI / 2)); ring(X, y, z + .075, g.R * .74, .017, WHITE); text(g.h, X, y - .005, z + .1, g.R * 1.05, WHITE, K.blk);
+}
+// x, y, z is the beak: that is the bit you punch
+function goose(x, y, z, k, col, flap, roll = 0) {
+  const q = qz(roll), at = (a, b, c) => { const v = qv(q, a * k, b * k, 0); return [x + v[0], y + v[1], z + c * k]; }; let p;
+  p = at(0, 0, -.13); ball(p[0], p[1], p[2], .115 * k, WHITE); p = at(0, -.02, .02); box(p[0], p[1], p[2], .05 * k, .035 * k, .1 * k, .035 * k, K.org, WHITE, 0, q);
+  for (const s of [-1, 1]) { p = at(.062 * s, .045, -.05); ball(p[0], p[1], p[2], .026 * k, K.blk); p = at(.062 * s, .09, -.04); box(p[0], p[1], p[2], .042 * k, .013 * k, .02 * k, .012 * k, K.blk, WHITE, 0, qm(q, qz(s * .5))); }
+  p = at(0, -.03, -.42); box(p[0], p[1], p[2], .058 * k, .058 * k, .26 * k, .055 * k, WHITE, WHITE, 0, q); p = at(0, -.03, -.27); box(p[0], p[1], p[2], .072 * k, .072 * k, .05 * k, .05 * k, col, WHITE, 0, q);
+  p = at(0, -.04, -.92); box(p[0], p[1], p[2], .2 * k, .17 * k, .34 * k, .17 * k, col, WHITE, 0, q); p = at(0, .02, -1.28); box(p[0], p[1], p[2], .12 * k, .05 * k, .14 * k, .05 * k, WHITE, WHITE, 0, q);
+  for (const s of [-1, 1]) { const a = flap * .75, c = qm(q, qz(s * a)), d = qv(qz(s * a), s * .3, 0, 0); p = at(s * .13 + d[0], .02 + d[1], -.88); box(p[0], p[1], p[2], .3 * k, .035 * k, .19 * k, .035 * k, col, WHITE, 0, c); const e = qv(qz(s * a), s * .52, 0, 0); p = at(s * .13 + e[0], .02 + e[1], -.93); box(p[0], p[1], p[2], .12 * k, .03 * k, .14 * k, .03 * k, WHITE, WHITE, 0, c); }
+}
+const gooseSpot = g => { const left = g.at - G.t, u = clamp(left / TUNE.goose.fly, 0, 1); return [g.x + g.sx * u * u + sin(left * 5 + g.ph) * .25 * u, g.y + g.sy * u ** 1.5 + (g.flee ? (G.t - g.flee) ** 2 * 9 : 0), P.hz - .5 - (left > 0 ? 4.8 * left + 6 * left * left : 4.8 * left)]; };
+function drawGeese() {
+  for (const g of G.geese) { if (g.at - G.t > TUNE.goose.fly) continue; const [x, y, z] = gooseSpot(g); goose(x, y, z, 1.25, K[g.h], sin(G.t * 15 + g.ph), clamp((g.x - x) * .12, -.6, .6)); if (!g.flee) text(g.h, x, y + .36, z, .22, K[g.h], WHITE); }
+  for (const f of G.fly) if (f.goose) goose(f.x, f.y, f.z, 1.25, f.col, sin(G.t * 40), f.a); else puck(f.x, f.y, f.z, f.R, .08, .075, f.col, 0, WHITE, 0, qm(qx(PI / 2 + f.a), qz(f.a * .7)));
+}
 function drawRow(r, z) {
+  if (r.quake) return;
   if (flat() && z > .8) return; // keep the chase camera clear
   const w = laneW(), t = G.t, k = tall();
   for (const p of r.P) {
@@ -489,6 +546,7 @@ function drawRow(r, z) {
       else if (r.style === 2) { box(x, h * .42, z, H * wob, h * .42, H * .8, H * .5, K.p, K.p2, 2); duck(x, h * .82, z, .26 * k, sin(t * 2 + r.hue * 9) * .5, K.yel); }
       else box(x, h / 2, z, H * wob, h / 2, H * .8, H * .5, K.p, K.pw, p.slide ? 4 : 1);
       shade(x, z + .1, H * 1.5, H * 1.5, .5);
+    } else if (p.t === 'X') { for (const g of p.T) bopper(x + g.dx, z, g, K[g.h]);
     } else if (p.t === 'D') {
       const bot = P.stand * TUNE.duckAt + .1, y = bot + .27 + .012 * sin(t * 4 + r.hue * 9), hw = p.half - .02;
       box(p.x, y, z, hw + (r.P.length < 2 ? .22 : 0), .27, .2, .2, K.d, WHITE, 1);
@@ -501,27 +559,99 @@ function drawRow(r, z) {
       shade(p.x, z + .04, hw * 1.12, .36, .5);
     }
   }
-  if (r.hint) { const a = smooth(46, 34, -z) * smooth(4.5, 7, -z); if (a > 0 && !r.done) text(r.hint, 0, 2.72 * k + .1, z, .62 * a, WHITE, K.blk); }
+  if (r.hint) { const a = smooth(46, 34, -z) * (flat() ? smooth(8, 13, -z) : smooth(4.5, 7, -z)); if (a > 0 && !r.done) text(r.hint, 0, 2.72 * k + .1, z, .62 * a, WHITE, K.blk); }
 }
 function burst(x, y, z, cols, n, pow = 3, size = 1) { for (let i = 0; i < n && G.parts.length < 110; i++) { const a = rnd() * TAU, u = rr(-.2, 1), r = rr(.04, .12) * size; G.parts.push({ x: x + rr(-.2, .2), y: y + rr(-.3, .3), z: z + rr(-.1, .1), a: cos(a) * pow * rr(.4, 1), b: u * pow * 1.3, c: sin(a) * pow * rr(.3, .8) - G.v * .6, r, col: pick(cols), l: rr(.7, 1.4) }); } }
 const popText = (s, x, y, z, col = WHITE, size = .22) => G.pops.push({ s, x, y, z, col, size, t: 0 });
 
 /* ---------- game flow ---------- */
 function resetWorld() {
-  G.rows = []; G.coinsL = []; G.scene = []; G.gates = []; G.parts = []; G.pops = []; G.dist = 0; G.v = 0; G.n = 0; G.lastS = 24; G.lastLane = 1; G.lastAct = ''; G.lastPat = ''; G.nextGate = TUNE.gateEvery; G.nextScene = -8; G.theme = 0; Object.assign(cur, JSON.parse(JSON.stringify(THEMES[0])));
+  G.rows = []; G.coinsL = []; G.scene = []; G.gates = []; G.parts = []; G.pops = []; G.flocks = []; G.geese = []; G.fly = []; G.dist = 0; G.maxT = 0; G.v = 0; G.n = 0; G.lastS = 24; G.lastLane = 1; G.lastAct = ''; G.lastPat = ''; G.nextGate = TUNE.gateEvery; G.nextScene = -8; G.theme = 0; Object.assign(cur, JSON.parse(JSON.stringify(THEMES[0])));
   for (let i = 0; i < 64; i++) { genScene(G.nextScene); G.nextScene += rr(1, 2.1); }
 }
 function startRun() {
-  resetWorld(); Object.assign(G, { mode: 'count', tm: 0, beep: -1, score: 0, coins: 0, hearts: TUNE.hearts, streak: 0, mult: 1, combo: 0, inv: 0, slow: 0, newBest: false, paused: false });
-  Object.assign(P, { lane: 1, stickX: 0, hop: 0, hopT: -1, dk: 0, dkT: 0, samples: [] }); if (xr) xr.align = 'spot'; G.flash = [1, 1, 1, .6];
+  resetWorld(); Object.assign(G, { maxT: 0, gooseAt: 0, punches: 0, jumps: 0, ducks: 0, topPunch: 0, lastQuake: false, mode: 'count', tm: 0, beep: -1, score: 0, coins: 0, hearts: TUNE.hearts, streak: 0, mult: 1, combo: 0, inv: 0, slow: 0, newBest: false, paused: false });
+  Object.assign(P, { lane: 1, stickX: 0, hop: 0, hopT: -1, dk: 0, dkT: 0, samples: [] }); if (xr && xr.align !== 'full') xr.align = 'spot'; G.flash = [1, 1, 1, .6];
 }
 function toMenu() { resetWorld(); G.mode = 'menu'; G.paused = false; G.menuY = P.hy; }
+function hurt(word) {
+  G.streak = 0; G.mult = 1; G.maxT = 0; G.flocks.length = 0; G.hearts--; G.inv = 1.7; G.slow = 1; G.flash = [1, .25, .45, .5]; SFX.hit(); buzz(.9, 180);
+  for (const g of G.geese) if (!g.flee) g.flee = G.t;
+  popText(word, P.px, P.stand + .35, -2.4, K.yel, word.length > 6 ? .27 : .4);
+  if (G.hearts <= 0) { G.mode = 'dying'; G.tm = 0; SFX.over(); for (const q of G.rows) if (q.s - G.dist < 16) { if (!q.done) for (const a of q.P) if (!a.gone) { a.gone = 1; burst(pieceX(a, q), 1, -(q.s - G.dist), [K.p2, WHITE, K.yel], 7); } if (q.on && !q.heal) q.heal = G.t; q.done = true; } }
+}
+const pieceCols = p => p.t === 'P' ? [K.p, K.p2, K.pw] : p.t === 'D' ? [K.d, WHITE] : p.t === 'X' ? [K[p.T[0].h], WHITE] : [K.j, K.jy];
 function hit(r, p) {
-  G.streak = 0; G.mult = 1; G.hearts--; G.inv = 1.7; G.slow = 1; G.flash = [1, .25, .45, .5]; SFX.hit(); buzz(.9, 180);
-  const z = -(r.s - G.dist), cs = p.t === 'P' ? [K.p, K.p2, K.pw] : p.t === 'D' ? [K.d, WHITE] : [K.j, K.jy];
+  const z = -(r.s - G.dist), cs = pieceCols(p), g = p.T && p.T.find(g => !g.hit);
   for (const q of r.P) { q.gone = 1; burst(pieceX(q, r), q.t === 'J' ? .3 : q.t === 'D' ? P.stand * .95 : 1.1, z, cs, 16, 3.4); }
-  popText('BONK!', P.px, P.stand + .35, -2.4, K.yel, .4);
-  if (G.hearts <= 0) { G.mode = 'dying'; G.tm = 0; SFX.over(); for (const q of G.rows) if (q.s - G.dist < 16) { if (!q.done) for (const a of q.P) if (!a.gone) { a.gone = 1; burst(pieceX(a, q), 1, -(q.s - G.dist), [K.p2, WHITE, K.yel], 7); } q.done = true; } }
+  hurt(g ? g.wrong ? 'OTHER HAND!' : g.soft ? 'PUNCH HARDER!' : 'BONK!' : 'BONK!');
+}
+function clean(x) { // a row survived
+  G.streak++; SFX.pass(clamp(x, -1, 1)); const m = min(TUNE.multMax, 1 + floor(G.streak / TUNE.streakStep));
+  if (m > G.mult) { G.mult = m; const top = m === TUNE.multMax; popText(top ? '×' + m + ' MAX!' : '×' + m, 0, P.stand + .45, -2.6, K.yel, .5); SFX.star(); if (top) G.gooseAt = G.t; }
+}
+
+/* ---------- punching ---------- */
+function jab(h) { if (G.mode === 'run' && flat()) { P.fist[h] = .22; SFX.swing(); } } // keyboard and touch
+function touching(g, x, y, z, R) { // which fist, if any, is landing on this target right now
+  if (flat()) { const near = z > -(G.v * .26 + .5) && z < .4 && abs(x - P.px) < laneW() * .6; if (!near) return null; const o = g.h === 'L' ? 'R' : 'L'; if (P.fist[g.h] > 0) return { sp: 2, x: P.px }; if (P.fist[o] > 0) g.wrong = 1; return null; }
+  for (const h of HANDS) {
+    const dz = z - h.z; if (dz < -.42 || dz > .3 || hypot(x - h.x, y - h.y) > R + .15) continue;
+    if ((h.side > 0 ? 'L' : 'R') !== g.h) { if (h.sp >= TUNE.punchSpeed) g.wrong = 1; continue; }
+    if (h.sp >= TUNE.punchSpeed) return h; g.soft = 1;
+  }
+  return null;
+}
+function landed(g, h, x, y, z, R) {
+  const pow = h.sp >= TUNE.powSpeed, pts = (pow ? 50 : 25) * G.mult; g.hit = 1; G.punches++; G.score += pts; if (!flat()) G.topPunch = max(G.topPunch, h.sp);
+  SFX.punch(pow, clamp((x - P.px) * 1.5, -1, 1)); buzz(pow ? 1 : .7, pow ? 120 : 70, h.src); popText(pow ? 'POW!' : '+' + pts, x, y + .2, min(z, -.5) - .7, pow ? K.yel : WHITE, pow ? .17 : .12);
+  burst(x, y, z - .3, [K[g.h], WHITE], pow ? 12 : 7, 2.6, .4); G.fly.push({ goose: !R, x, y, z: z - .1, vx: rr(-1.5, 1.5) + (x - P.px) * 3, vy: rr(2.5, 4), vz: -(pow ? 15 : 10), a: 0, va: rr(6, 11) * pick([-1, 1]), R, col: K[g.h], l: 1.3 }); if (!R) SFX.honk(clamp(x - P.px, -1, 1));
+}
+function punchStep(dt) {
+  for (const h in P.fist) P.fist[h] = max(0, P.fist[h] - dt);
+  for (const r of G.rows) {
+    if (r.done || r.quake) continue; const z = -(r.s - G.dist); if (z < -3.5) break;
+    for (const p of r.P) if (p.t === 'X') for (const g of p.T) if (!g.hit) { const h = touching(g, p.x + g.dx, g.y, z, g.R); if (h) landed(g, h, p.x + g.dx, g.y, z, g.R); }
+  }
+  for (const f of G.flocks) if (!f.gone && G.dist > f.s) {
+    f.gone = 1; if (G.mult < TUNE.multMax) continue; popText('GOOSE!', 0, P.stand + .55, -3, WHITE, .5); [0, .3, .62].forEach((w, i) => SFX.honk([-.7, .7, 0][i], w));
+    let h = pick(['L', 'R']); for (let i = 0; i < f.n; i++) { G.geese.push({ h, at: G.t + TUNE.goose.fly + i * f.apart, sx: rr(4, 10) * (h === 'L' ? -1 : 1), sy: rr(2, 7), x: 0, y: 1.4, ph: rnd() * TAU, cr: rnd() < f.heat * .45 ? -1 : 1, low: rnd() < .3 ? .22 : 0 }); if (rnd() < .75) h = h === 'L' ? 'R' : 'L'; }
+  }
+  const eye = P.hy + P.gain + P.hop - P.dk;
+  for (const g of G.geese) {
+    const left = g.at - G.t; if (left > TUNE.goose.fly) continue;
+    if (left > .34) { g.x = P.px + (flat() ? 0 : .17 * (g.h === 'L' ? -1 : 1) * g.cr); g.y = flat() ? 1.15 : eye - .2 - g.low; } // it stops homing at the last moment
+    if (g.flee) continue; const [x, y, z] = gooseSpot(g);
+    if (left < .5) { const h = touching(g, x, y, z - .08, .2); if (h) { landed(g, h, x, y, z); continue; } }
+    if (left < -.07 && !g.past) { g.past = 1; if (G.inv <= 0 && abs(g.x - P.px) < .4 && abs(g.y - eye) < .75) { burst(x, y, z - .3, [WHITE, K[g.h]], 14, 3, .5); hurt(g.wrong ? 'OTHER HAND!' : g.soft ? 'PUNCH HARDER!' : 'HONKED!'); } }
+  }
+  G.geese = trim(G.geese, g => !g.hit && g.at - G.t > -.9 && !(g.flee && G.t - g.flee > 1.2)); G.flocks = trim(G.flocks, f => !f.gone);
+}
+
+/* ---------- the path falls apart ---------- */
+function quakeStep(r, dt) {
+  const v = max(G.v, 1), a = (P.hz + r.s - G.dist) / v, b = (P.hz + r.s1 - G.dist) / v, w = laneW(), me = clamp(Math.round(P.px / w) + 1, 0, 2);
+  if (!r.on) {
+    if (a > r.warn) return; if (G.mult < TUNE.multMax) { r.done = true; return; }
+    r.on = G.t; r.fall = r.warn * .58; // the lane you are in goes. The lane next to it never does, so one quick step is always enough
+    if (r.gap) r.lanes = [1, 1, 1]; else { r.lanes[me] = 1; if (rnd() < .4 + .4 * r.heat) r.lanes[me === 1 ? pick([0, 2]) : 2 - me] = 1; }
+    r.lane = r.gap ? me : [me - 1, me + 1, me].find(i => i >= 0 && i < 3 && !r.lanes[i]); SFX.rumble(r.gap ? 0 : (me - 1) * .7);
+    if (!G.hints.quake) { G.hints.quake = 1; popText('THE PATH IS BREAKING!', 0, P.stand + .5, -3, K.yel, .24); }
+  }
+  if (G.t - r.on < r.fall && floor(G.t * 18) !== floor((G.t - dt) * 18)) buzz(.3, 40);
+  if (!r.crash && G.t - r.on > r.fall) { r.crash = 1; SFX.crash((me - 1) * .5); for (let l = 0; l < 3; l++) if (r.lanes[l]) burst(laneX(l), 0, -(r.s - G.dist) - .5, [cur.lanes[l], WHITE], 8, 2, .8); }
+  const m = .12 / v; if (a < -m && b > m && r.lanes[me] && abs(P.px - laneX(me)) < w / 2 - .05 && !P.air) r.bad += dt;
+  if (r.bad > .09) { r.done = true; r.heal = G.t; if (G.inv <= 0) hurt('WHOOPS!'); } else if (b < 0) { r.done = true; clean(0); }
+}
+const PS = { x: 0, y: 0, q: Q0, hot: 0, skip: false };
+function padState(i, l, z) { // where pad i of lane l is right now
+  PS.x = PS.y = PS.hot = 0; PS.q = Q0; PS.skip = false; let f = -1; const t = G.t;
+  for (const r of G.rows) if (r.on && i >= r.i0 && i <= r.i1 && r.lanes[l]) {
+    if (r.heal) { PS.y = -max(0, 1 - (t - r.heal) * 4) * 1.5; return; }
+    const a = t - r.on, k = min(1, a * 5) * .026; PS.x = sin(t * 71 + i * 7 + l * 3) * k; PS.y = sin(t * 57 + i * 5 + l * 2) * k; PS.hot = .35 + .5 * (sin(t * 26) > 0); f = a - r.fall - (i - r.i0) * .035 - ((i * 7 + l * 5) % 3) * .02;
+  }
+  if (G.maxT > TUNE.quake.after && z > 1.5) f = max(f, (z - 1.5 - ((i * 7 + l * 5) % 5) * .12) / max(G.v, 2)); // and it crumbles behind you
+  if (f > 0) { PS.y -= 8 * f * f; PS.q = qm(qx(f * ((i * 3 + l) % 2 ? 1.7 : -1.4)), qz(f * (l - .9) * 1.3)); PS.skip = PS.y < -16; }
 }
 function gameOver() { G.mode = 'over'; G.tm = 0; G.v = 0; G.duckY = 7; G.duckV = 0; G.landed = false; G.menuY = P.hy; const s = floor(G.score); if (s > best()) { G.newBest = best() > 0; SET.bests[SET.density] = s; save(); if (G.newBest) SFX.best(); } }
 
@@ -541,7 +671,7 @@ function update(dt) {
   P.stickX += ((stickMode() ? laneX(P.lane) : 0) - P.stickX) * min(1, dt * 17);
   P.px = P.hx + P.stickX;
   const air = P.rise > TUNE.jumpAt || P.hop > .16, low = P.hy - P.dk < P.stand * TUNE.duckAt;
-  if (run) { if (air && !P.air) SFX.boing(); if (!air && P.air) { SFX.land(); G.squish = 1; } if (low && !P.low) SFX.duck(); }
+  if (run) { if (air && !P.air) { SFX.boing(); G.jumps++; } if (!air && P.air) { SFX.land(); G.squish = 1; } if (low && !P.low) { SFX.duck(); G.ducks++; } }
   P.air = air; P.low = low; G.squish = max(0, G.squish - dt * 3.2);
   if (run && P.hy / P.stand > .95 && P.hy / P.stand < 1.04) P.stand += (P.hy - P.stand) * dt * .08;
   // no jump lasts this long: you were crouching during the countdown, so measure again
@@ -567,15 +697,20 @@ function update(dt) {
   lp(cur.top, th.top); lp(cur.hor, th.hor); lp(cur.bot, th.bot); lp(cur.rail, th.rail); for (let i = 0; i < 3; i++) lp(cur.lanes[i], th.lanes[i]);
   const calm = SET.comfort === 'ON'; G.bendX = calm ? 0 : (sin(G.dist * .013) * .0014 + sin(G.dist * .0061 + 1) * .0011) * smooth(20, 120, G.dist);
 
+  for (const f of G.fly) { f.l -= dt; f.vy -= 9 * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt; f.a += f.va * dt; } G.fly = trim(G.fly, f => f.l > 0);
   if (run) {
+    const was = G.maxT; if (G.mult >= TUNE.multMax) G.maxT += dt; if (was <= TUNE.quake.after && G.maxT > TUNE.quake.after) { SFX.rumble(); popText('HOLD ON TIGHT...', 0, P.stand + .5, -3, WHITE, .26); }
+    punchStep(dt);
+  }
+  if (G.mode === 'run') {
     for (const r of G.rows) {
-      if (r.done) continue; const tt = (P.hz + (r.s - G.dist)) / max(G.v, 1); if (tt > TUNE.graceBefore) continue;
-      for (const p of r.P) { const dx = abs(pieceX(p, r) - P.px); if (dx > p.half - .06 || p.t === 'J' && P.air || p.t === 'D' && P.low) p.ok = 1; }
+      if (r.done) continue; if (r.quake) { quakeStep(r, dt); if (G.mode !== 'run') break; continue; } const tt = (P.hz + (r.s - G.dist)) / max(G.v, 1); if (tt > TUNE.graceBefore) continue;
+      for (const p of r.P) { const dx = abs(pieceX(p, r) - P.px); if (dx > p.half - .06 || p.t === 'J' && P.air || p.t === 'D' && P.low || p.t === 'X' && p.T.every(g => g.hit)) p.ok = 1; }
       if (tt < -TUNE.graceAfter) {
         r.done = true; const bad = r.P.find(p => !p.ok);
         if (bad && G.inv <= 0) { hit(r, bad); break; }
         if (bad) for (const q of r.P) if (!q.gone) { q.gone = 1; burst(pieceX(q, r), 1, -(r.s - G.dist) - .4, [K.p2, WHITE, K.yel], 6, 3, .7); }
-        if (!bad) { G.streak++; const p = r.P[0]; SFX.pass(clamp((p.x - P.px) * 1.2, -1, 1)); const m = min(5, 1 + floor(G.streak / 8)); if (m > G.mult) { G.mult = m; popText('×' + m, 0, P.stand + .45, -2.6, K.yel, .5); SFX.star(); } }
+        if (!bad) clean((r.P[0].x - P.px) * 1.2);
       }
     }
     for (const c of G.coinsL) {
@@ -589,9 +724,9 @@ function update(dt) {
       }
     }
     G.comboT -= dt;
-    for (const g of G.gates) if (!g.done && g.s < G.dist) { g.done = 1; G.theme++; SFX.gate(); burst(0, 2.8, -.8, CANDY, 40, 4); if (G.hearts < TUNE.hearts) { G.hearts++; popText('+h', 0, P.stand + .4, -2.6, K.red, .5); } }
+    for (const g of G.gates) if (!g.done && g.s < G.dist) { g.done = 1; G.theme++; SFX.gate(); burst(0, 2.8, -.8, CANDY, 40, 4); G.arch = (G.arch || 0) + 1; if (TUNE.heartEvery && G.arch % TUNE.heartEvery === 0 && G.hearts < TUNE.hearts) { G.hearts++; popText('+h', 0, P.stand + .4, -2.6, K.red, .5); } }
   }
-  const keep = s => s > G.dist - 9; if (G.rows.length && !keep(G.rows[0].s)) G.rows.shift();
+  const keep = s => s > G.dist - 9; if (G.rows.length && !keep(G.rows[0].s1 || G.rows[0].s)) G.rows.shift();
   G.coinsL = trim(G.coinsL, c => !c.got && c.s > G.dist - 2); G.scene = trim(G.scene, o => keep(o.s)); G.gates = trim(G.gates, o => keep(o.s));
   for (const p of G.parts) { p.l -= dt; p.b -= 7 * dt; p.x += p.a * dt; p.y += p.b * dt; p.z += (p.c + G.v) * dt; } G.parts = trim(G.parts, p => p.l > 0);
   for (const p of G.pops) p.t += dt; G.pops = trim(G.pops, p => p.t < 1.1);
@@ -627,15 +762,15 @@ function drawMenu() {
   if (G.mode === 'menu') {
     const w = ['DUCK', 'DUCK', 'BOING'], c = [K.yel, K.yel, K.pink]; w.forEach((s, i) => { const by = i === 2 ? abs(sin(t * 3)) * .06 : 0; text(s, [-.41, .41, 0][i], y + [.76, .76, .44][i] + by, -2, i === 2 ? .3 : .22, c[i], K.blk); });
     if (best()) text('BEST ' + best(), 0, y + .97, -2, .085, WHITE, K.blk);
-    if (!flat()) text(SET.move === 'BODY' ? 'STAND UP. STEP, DUCK AND JUMP FOR REAL.' : 'STICK: LANES   A OR UP: JUMP   DOWN: DUCK', 0, y - .8, -1.9, .05, WHITE, K.blk);
+    if (!flat()) text(SET.move === 'BODY' ? 'STEP, DUCK, JUMP AND PUNCH FOR REAL.' : 'STICK: LANES   A OR UP: JUMP   DOWN: DUCK', 0, y - .8, -1.9, .05, WHITE, K.blk);
+    if (!flat()) { text('BLUE: LEFT FIST', -.36, y - .9, -1.9, .055, K.L, WHITE); text('PINK: RIGHT FIST', .38, y - .9, -1.9, .055, K.R, WHITE); }
   }
-  if (G.mode === 'over' && !G.paused) { text(G.newBest ? 'NEW BEST!' : 'BONKED!', 0, y + .5, -2.1, .24, G.newBest ? K.yel : K.pink, K.blk); text('' + floor(G.score), 0, y + .2, -2.1, .3, WHITE, K.blk); text(floor(G.dist) + ' M   ' + G.coins + ' COINS   BEST ' + best(), 0, y - .06, -2.1, .085, WHITE, K.blk); }
+  if (G.mode === 'over' && !G.paused) { text(G.newBest ? 'NEW BEST!' : 'BONKED!', 0, y + .5, -2.1, .24, G.newBest ? K.yel : K.pink, K.blk); text('' + floor(G.score), 0, y + .2, -2.1, .3, WHITE, K.blk); text(floor(G.dist) + ' M   ' + G.coins + ' COINS   BEST ' + best(), 0, y - .05, -2.1, .085, WHITE, K.blk); text(G.punches + ' PUNCHES   ' + G.jumps + ' JUMPS   ' + G.ducks + ' DUCKS' + (G.topPunch ? '   TOP PUNCH ' + G.topPunch.toFixed(1) + ' M/S' : ''), 0, y - .165, -2.1, .065, K.jy, K.blk); }
   if (G.paused) text('PAUSED', 0, y + .42, -2, .24, K.yel, K.blk);
   if (L.length) for (const r of RAYS) if (r.src) { const n = 9; for (let i = 1; i <= n; i++) { const d = r.len * i / n; put(B.lo, r.o[0] + r.d[0] * d, r.o[1] + r.d[1] * d, r.o[2] + r.d[2] * d, .006, .006, .006, .006, Q0, WHITE, WHITE, 0, 1, 0); } if (r.hot) ball(r.o[0] + r.d[0] * r.len, r.o[1] + r.d[1] * r.len, r.o[2] + r.d[2] * r.len + .03, .016, WHITE, 1); }
 }
 
 /* ---------- build one frame's worth of shapes ---------- */
-const PAD = 1.3;
 const shadeCol = [[], [], []].map(() => [0, 0, 0]);
 function build() {
   for (const k in B) B[k].n = 0; T.n = 0;
@@ -643,8 +778,11 @@ function build() {
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) shadeCol[i][j] = cur.lanes[i][j] * .8 + .2;
   for (let i = floor((G.dist - 13) / PAD), e = i + 64; i < e; i++) {
     const z = -(i * PAD - G.dist), odd = i & 1;
-    for (let l = 0; l < 3; l++) { const x = laneX(l), near = exp(-((x - P.px) ** 2 * 5 + z * z * 1.2)), y = -.2 - G.squish * near * .09; put(z > -9 ? B.hi : B.lo, x, y, z, hw, .2, PAD / 2 * .965, .11, Q0, odd ? cur.lanes[l] : shadeCol[l], WHITE, i % 6 === 0 ? 3 : 0, 0, 0); }
-    for (const s of [-1, 1]) box(s * (w * 1.5 + .12), 0, z, .1, .1, PAD / 2 + .04, .1, odd ? WHITE : cur.rail);
+    for (let l = 0; l < 3; l++) {
+      padState(i, l, z); if (PS.skip) continue; const x = laneX(l), near = exp(-((x - P.px) ** 2 * 5 + z * z * 1.2)), y = -.2 - G.squish * near * .09; let c = odd ? cur.lanes[l] : shadeCol[l]; if (PS.hot) c = c.map((v, j) => mix(v, K.hot[j], PS.hot));
+      put(z > -9 ? B.hi : B.lo, x + PS.x, y + PS.y, z, hw, .2, PAD / 2 * .965, .11, PS.q, c, WHITE, i % 6 === 0 && !PS.hot ? 3 : 0, PS.hot * .4, 0);
+    }
+    for (const s of [-1, 1]) { padState(i, s + 1, z); if (!PS.skip) box(s * (w * 1.5 + .12) + PS.x, PS.y, z, .1, .1, PAD / 2 + .04, .1, odd ? WHITE : cur.rail, WHITE, 0, PS.q); }
   }
   for (const o of G.scene) drawScene(o, -(o.s - G.dist));
   for (const r of G.rows) { const z = -(r.s - G.dist); if (z > -75) drawRow(r, z); }
@@ -657,17 +795,24 @@ function build() {
   for (const p of G.parts) ball(p.x, p.y, p.z, p.r * min(1, p.l * 2.5), p.col, .15);
   // you: a pair of duck feet and mittens in VR, a whole duck on a flat screen
   const lift = P.gain + P.hop + max(0, P.rise) * (flat() ? 0 : 1), blink = G.inv > 0 && G.mode === 'run' && floor(t * 10) % 2;
-  shade(P.px, P.hz, .3 / (1 + lift), .3 / (1 + lift), .5);
-  if (flat()) { if (G.mode !== 'menu' && !blink) { const s = 1 - P.dk / P.stand * 1.35 + P.hop * .12 - G.squish * .18; duck(P.px, .1 + lift + (G.mode === 'run' ? abs(sin(t * 11)) * .06 : 0), 0, .62, PI, K.yel, s, P.hop > .1 ? .9 : .1); for (const s2 of [-1, 1]) box(P.px + s2 * .14, .05 + lift + (G.mode === 'run' ? max(0, sin(t * 11 + s2 * PI / 2)) * .08 : 0), -.05, .09, .035, .14, .035, K.org); } }
+  drawGeese();
+  const hole = G.rows.some(r => r.on && !r.heal && G.dist > r.s && G.dist < r.s1 && r.lanes[clamp(Math.round(P.px / w) + 1, 0, 2)]);
+  if (!hole) shade(P.px, P.hz, .3 / (1 + lift), .3 / (1 + lift), .5);
+  if (flat()) { if (G.mode !== 'menu' && !blink) { const s = 1 - P.dk / P.stand * 1.35 + P.hop * .12 - G.squish * .18; duck(P.px, .1 + lift + (G.mode === 'run' ? abs(sin(t * 11)) * .06 : 0), 0, .62, PI, K.yel, s, P.hop > .1 ? .9 : .1); for (const s2 of [-1, 1]) { const f = P.fist[s2 < 0 ? 'L' : 'R'], e = f > 0 ? sin(clamp(1 - f / .22, 0, 1) * PI) : 0, gx = P.px + s2 * (.46 - e * .24), gy = .78 * s + lift + e * .3; box(gx, gy, -.3 - e * 1.15,   .16, .15, .16, .145, s2 < 0 ? K.L : K.R, WHITE, 0, Q0, e * .3); box(gx, gy - .02, -.11 - e * 1.15, .075, .07, .05, .045, WHITE); }
+    for (const s2 of [-1, 1]) box(P.px + s2 * .14, .05 + lift + (G.mode === 'run' ? max(0, sin(t * 11 + s2 * PI / 2)) * .08 : 0), -.05, .09, .035, .14, .035, K.org); } }
   else { ring(0, .004, 0, .3, .014, WHITE, WHITE, 0, qx(PI / 2)); for (const s of [-1, 1]) { const st = G.mode === 'run' && lift < .02 ? max(0, sin(t * 11 + s * PI / 2)) * .05 : 0; box(P.px + s * .11, .035 + lift + st, P.hz - .06, .055, .028, .12, .028, K.org); }
     if (G.mode === 'run' && abs(P.hz) > .45) text(P.hz < 0 ? 'STEP BACK A BIT' : 'STEP FORWARD A BIT', P.px, P.stand - .35, -2.2, .13, K.yel, K.blk); } // you drift when you jump
-  for (const h of HANDS) { const p = (a, b, c) => { const v = qv(h.q, a, b, c); return [h.x + v[0], h.y + v[1], h.z + v[2]]; }; let a = p(0, 0, -.02); box(a[0], a[1], a[2], .048, .042, .07, .042, WHITE, WHITE, 0, h.q); a = p(h.side * .045, .012, -.01); box(a[0], a[1], a[2], .022, .022, .042, .022, WHITE, WHITE, 0, qm(h.q, qy(-h.side * .5))); a = p(0, 0, .066); put(B.puck, a[0], a[1], a[2], .05, .02, .05, .018, qm(h.q, qx(PI / 2)), h.side > 0 ? K.pink : K.blue, WHITE, 0, 0, 0); }
+  for (const h of HANDS) {
+    const p = (a, b, c) => { const v = qv(h.q, a, b, c); return [h.x + v[0], h.y + v[1], h.z + v[2]]; }, c = h.side > 0 ? K.L : K.R, em = h.sp >= TUNE.punchSpeed ? .55 : 0; let a = p(0, 0, -.03);
+    box(a[0], a[1], a[2], .062, .056, .082, .054, c, WHITE, 0, h.q, em); a = p(h.side * .058, .012, -.02); box(a[0], a[1], a[2], .026, .026, .048, .026, c, WHITE, 0, qm(h.q, qy(-h.side * .45)), em);
+    a = p(0, 0, .072); put(B.puck, a[0], a[1], a[2], .055, .028, .055, .022, qm(h.q, qx(PI / 2)), WHITE, WHITE, 0, 0, 0);
+  }
   // the thing chasing you gets closer with every bonk. Look back if you dare.
   if (G.mode === 'run' || G.mode === 'count' || G.mode === 'dying') { const z = 3.6 + G.hearts * 1.9; if (!flat()) duck(sin(t * 1.3) * .3, abs(sin(t * 6)) * .25, z, 2.1, PI, K.yel, 1 - .08 * cos(t * 12), .3 * sin(t * 12)); }
   if (G.mode === 'over') duck(-1.75, G.duckY, -3.1, .95, .5, K.yel, 1 - min(.3, max(0, -G.duckV * .02)) * (G.duckY < .3 ? 1 : 0) + .03 * sin(t * 4), G.duckY > .05 ? .8 : .1 * sin(t * 3));
   // heads-up signs
   if (G.mode === 'run' || G.mode === 'dying') {
-    const y = P.stand + 2.25, z = -8.5; text('' + floor(G.score), 0, y, z, .62, WHITE, K.blk); for (let i = 0; i < TUNE.hearts; i++) text('h', -.5 + i * .5 - (G.mult > 1 ? .5 : 0), y - .62, z, .4, i < G.hearts ? K.red : K.grey, K.blk); if (G.mult > 1) text('×' + G.mult, 1.05, y - .62, z, .42, K.yel, K.blk);
+    const y = P.stand + 2.25, z = -8.5; text('' + floor(G.score), 0, y, z, .62, WHITE, K.blk); for (let i = 0; i < TUNE.hearts; i++) text('h', -.5 + i * .5 - (G.mult > 1 ? .5 : 0), y - .62, z, .4, i < G.hearts ? K.red : K.grey, K.blk); if (G.mult > 1) { const top = G.mult >= TUNE.multMax, k = top ? 1 + .08 * sin(t * 7) : 1; text('×' + G.mult + (top ? ' MAX' : ''), top ? 1.5 : 1.05, y - .62, z, .42 * k, top && G.maxT > TUNE.quake.after ? K.hot : K.yel, K.blk); }
   }
   if (G.mode === 'count') { const n = floor(G.tm / .8), f = G.tm / .8 - n; text(['3', '2', '1', 'GO!'][min(n, 3)], 0, P.hy + .1, -3, .8 * (1.25 - .25 * min(1, f * 4)), K.yel, K.blk); if (!flat()) text('STAND UP TALL', 0, P.hy - .5, -3, .16, WHITE, K.blk); }
   if (G.mode === 'run' && G.tm < .7) text('GO!', 0, P.stand + .1, -3 - G.tm * 3, .9, K.pink, K.blk, 1 - G.tm / .7);
@@ -719,7 +864,7 @@ function flatDraw() { resize(); build(); gl.bindFramebuffer(gl.FRAMEBUFFER, null
 addEventListener('keydown', e => {
   if (xr) return; const k = e.key.toLowerCase(); audioOn(); let used = true;
   if (k === 'arrowleft' || k === 'a') shift(-1); else if (k === 'arrowright' || k === 'd') shift(1); else if (k === 'arrowup' || k === 'w' || k === ' ') { if (G.mode === 'menu' || G.mode === 'over' && G.tm > .5) press('play'); else hop(); } else if (k === 'arrowdown' || k === 's') dip();
-  else if (k === 'escape' || k === 'p') pause(!G.paused); else if (k === 'enter') { if (G.paused) press('resume'); else if (G.mode !== 'run' && G.mode !== 'count') press('play'); } else used = false;
+  else if (e.code === 'KeyQ' || e.code === 'KeyZ') jab('L'); else if (e.code === 'KeyE' || e.code === 'KeyX') jab('R'); else if (k === 'escape' || k === 'p') pause(!G.paused); else if (k === 'enter') { if (G.paused) press('resume'); else if (G.mode !== 'run' && G.mode !== 'count') press('play'); } else used = false;
   if (used && e.target !== vrBtn) e.preventDefault();
 });
 let sw = null; const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
@@ -727,13 +872,13 @@ canvas.addEventListener('pointermove', e => {
   mouse = at(e); if (!sw) return; const dx = e.clientX - sw[0], dy = e.clientY - sw[1]; if (hypot(dx, dy) < 26) return;
   if (abs(dx) > abs(dy)) shift(sign(dx)); else if (dy < 0) hop(); else dip(); sw = null;
 });
-canvas.addEventListener('pointerdown', e => { mouse = at(e); sw = [e.clientX, e.clientY]; flatInput(0); if (click()) sw = null; });
-canvas.addEventListener('pointerup', () => { sw = null; });
+canvas.addEventListener('pointerdown', e => { mouse = at(e); sw = [e.clientX, e.clientY, performance.now()]; flatInput(0); if (click()) sw = null; });
+canvas.addEventListener('pointerup', e => { if (sw && performance.now() - sw[2] < 300) jab(at(e)[0] < .5 ? 'L' : 'R'); sw = null; });
 document.addEventListener('visibilitychange', () => { if (xr) return; if (document.hidden) { pause(true); if (A.ctx) A.ctx.suspend(); } else if (A.ctx) A.ctx.resume(); });
 
 /* ---------- VR ---------- */
 function buzz(v, ms, src) { if (!xr) return; for (const s of xr.session.inputSources) if (!src || s === src) try { const h = s.gamepad && s.gamepad.hapticActuators && s.gamepad.hapticActuators[0]; if (h) h.pulse(v, ms); } catch (e) { } }
-const VERSION = 3;
+const VERSION = 4;
 const within = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what + ' did not answer')), ms))]);
 // Leave VR and say why. A session that is open but never drawn to is just a black screen, so never leave one behind.
 function failVR(session, why) {
@@ -753,7 +898,7 @@ async function enterVR() {
     stage = 'creating the VR picture'; const layer = new XRWebGLLayer(session, gl, { antialias: true }); try { layer.fixedFoveation = .6; } catch (e) { }
     session.updateRenderState({ baseLayer: layer, depthNear: .05, depthFar: 250 });
     stage = 'finding the floor'; const base = await within(session.requestReferenceSpace('local-floor'), 4000, 'Floor tracking');
-    xr = { session, base, ref: base, layer, align: 'full', prev: new Map(), called: 0, posed: 0, drawn: 0, errs: 0, info: '' };
+    xr = { session, base, ref: base, layer, align: 'full', prev: new Map(), fists: new Map(), called: 0, posed: 0, drawn: 0, errs: 0, info: '' };
     base.addEventListener('reset', () => { if (xr) xr.align = 'full'; });
     session.addEventListener('select', e => { if (!click(e.inputSource) && stickMode()) hop(); });
     session.addEventListener('visibilitychange', () => { if (session.visibilityState !== 'visible') pause(true); });
@@ -788,12 +933,18 @@ function vrFrame(t, frame, s) {
   const pose = frame.getViewerPose(xr.ref); if (!pose) return; xr.posed++;
   const h = pose.transform.position; P.hx = h.x; P.hy = h.y; P.hz = h.z;
   for (const src of s.inputSources) pads(src);
+  const ox0 = P.stickX, oy0 = P.gain + P.hop - P.dk, real = max(.004, xr.at ? (t - xr.at) / 1000 : .011); xr.at = t; HANDS.length = 0;
+  for (const src of s.inputSources) {
+    let g = null; if (src.hand && frame.getJointPose) { const j = src.hand.get('middle-finger-metacarpal'); g = j && frame.getJointPose(j, xr.ref); } if (!g && src.gripSpace) g = frame.getPose(src.gripSpace, xr.ref); if (!g) continue;
+    const p = g.transform.position, q = g.transform.orientation, a = [p.x - h.x, p.y - h.y, p.z - h.z]; let m = xr.fists.get(src); if (!m) xr.fists.set(src, m = { a, sp: 0, pk: 0, pt: 0 });
+    const d = hypot(a[0] - m.a[0], a[1] - m.a[1], a[2] - m.a[2]), back = a[2] - m.a[2] > d * .6; // jabs, hooks and uppercuts count, pulling back does not
+    m.sp = mix(m.sp, back ? 0 : min(12, d / real), .6); m.a = a; if (m.sp > m.pk || t - m.pt > 110) { m.pk = m.sp; m.pt = t; } // remember the fastest moment for a tenth of a second
+    HANDS.push({ x: p.x + ox0, y: p.y + oy0, z: p.z, q: [q.x, q.y, q.z, q.w], side: src.handedness === 'left' ? 1 : -1, sp: m.pk, src });
+  }
   step(dt);
   const ox = P.stickX, oy = P.gain + P.hop - P.dk;
-  HANDS.length = RAYS.length = 0;
+  for (const h of HANDS) { h.x += ox - ox0; h.y += oy - oy0; } RAYS.length = 0;
   for (const src of s.inputSources) {
-    let g = null; if (src.hand && frame.getJointPose) { const j = src.hand.get('middle-finger-metacarpal'); g = j && frame.getJointPose(j, xr.ref); } if (!g && src.gripSpace) g = frame.getPose(src.gripSpace, xr.ref);
-    if (g) { const p = g.transform.position, q = g.transform.orientation; HANDS.push({ x: p.x + ox, y: p.y + oy, z: p.z, q: [q.x, q.y, q.z, q.w], side: src.handedness === 'left' ? 1 : -1, src }); }
     const r = src.targetRaySpace && frame.getPose(src.targetRaySpace, xr.ref); if (r) { const p = r.transform.position, q = r.transform.orientation; RAYS.push({ o: [p.x + ox, p.y + oy, p.z], d: qv([q.x, q.y, q.z, q.w], 0, 0, -1), src }); }
   }
   build();
@@ -805,7 +956,7 @@ function vrFrame(t, frame, s) {
   }
   if (++xr.drawn === 1) xr.info = `${pose.views.length} eyes at ${L.framebufferWidth}×${L.framebufferHeight}, graphics ${gl.getError() || 'OK'}`;
 }
-const FLAT_HELP = 'Here: swipe or use the arrow keys. Up jumps, down ducks.';
+const FLAT_HELP = 'Here: swipe or use the arrow keys. Punch blue with Q or a tap on the left, pink with E or a tap on the right.';
 (async () => {
   let ok = false, why = 'Open this page in your headset’s browser to play in VR.';
   try { if (navigator.xr) ok = await navigator.xr.isSessionSupported('immersive-vr'); else if (!isSecureContext) why = 'VR needs an https address.'; } catch (e) { why = 'VR is blocked inside this frame. Host the file on its own https page to play in the headset.'; }
@@ -816,7 +967,7 @@ canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); if (xr) f
 
 toMenu(); requestAnimationFrame(flatFrame);
 // handy in the console: DDB.G is the live game state, DDB.TUNE the numbers above
-window.DDB = { G, P, SET, TUNE, T, B, HANDS, RAYS, startRun, press, shift, hop, dip, step, flatInput, flatDraw, buttons, laneX, pieceX, seed: s => { seed = s; }, stop: () => { looping = false; }, get xr() { return xr; } };
+window.DDB = { G, P, K, SET, TUNE, jab, gooseSpot, T, B, HANDS, RAYS, startRun, press, shift, hop, dip, step, flatInput, flatDraw, buttons, laneX, pieceX, seed: s => { seed = s; }, stop: () => { looping = false; }, get xr() { return xr; } };
 }
 </script>
 </body>
